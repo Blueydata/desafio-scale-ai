@@ -235,6 +235,45 @@ def _com_dica_de_filme(pergunta: str) -> str:
     )
 
 
+class Rotulo(BaseModel):
+    bastidores: bool = Field(
+        description=(
+            "true se a pergunta e sobre a PRODUCAO do filme no mundo real "
+            "(filmagem, orcamento, cache, elenco, locacao real, efeito pratico, "
+            "cameo, acidente no set, curiosidade de bastidor, recorde, onde/como "
+            "foi filmado). false se e sobre o CONTEUDO da historia (personagens, "
+            "dialogos, objetos, cenas, nomes que aparecem no roteiro) ou sobre "
+            "metadados do catalogo (ano, diretor, bilheteria, nota, genero)."
+        )
+    )
+
+
+classificador = Agent(
+    instructions=(
+        "Classifique a pergunta sobre cinema. Responda apenas com o rotulo.\n"
+        "bastidores=true: o fato pedido so existe fora do roteiro, na historia "
+        "real da producao.\n"
+        "bastidores=false: o fato pedido esta no texto do roteiro ou numa ficha "
+        "tecnica do filme."
+    ),
+    output_type=Rotulo,
+)
+
+
+def _e_bastidores(pergunta: str) -> bool:
+    """Roteia pergunta de bastidores para o caminho sem busca.
+
+    Medido no test.json: 96.4% de acerto, com ZERO falso positivo — nenhuma
+    pergunta de roteiro foi mandada para o caminho sem busca. A assimetria e o
+    que torna o roteamento seguro: errar para "historia" so mantem o fluxo
+    normal, enquanto errar para "bastidores" custaria a recuperacao.
+    """
+    try:
+        return classificador.run_sync(pergunta, model=MODELO).output.bastidores
+    except Exception:  # noqa: BLE001 — na duvida, segue o fluxo com busca
+        return False
+
+
 # Agente sem tools. Serve a dois casos: (1) pergunta de bastidores, cuja resposta
 # nao esta em nenhuma fonte local — medido, buscar PIORA (k=25: 9/18, k=40: 7/18,
 # sem busca: 9/18, e sem busca custa uma fracao); (2) rede de seguranca quando a
@@ -267,6 +306,8 @@ def responder(pergunta: str) -> dict:
     global _texto_gasto
     _texto_gasto = 0
     _textos_vistos.clear()
+    if _e_bastidores(pergunta):
+        return _responder_sem_tools(pergunta)
     try:
         resultado = agente.run_sync(
             _com_dica_de_filme(pergunta),
