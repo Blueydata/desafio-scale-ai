@@ -23,7 +23,7 @@ load_dotenv(RAIZ / ".env")
 from utils.cost import registrar as registrar_custo  # noqa: E402
 from utils.database import SCHEMA, executar_sql  # noqa: E402
 from utils.observabilidade import configurar_logfire, logar_resposta  # noqa: E402
-from utils.retrieval import buscar  # noqa: E402
+from utils.retrieval import buscar, buscar_termo, detectar_filmes  # noqa: E402
 from utils.trace import extrair_trace  # noqa: E402
 
 MODELO = os.environ.get("MODELO_LLM", "openai:gpt-5.4-mini-2026-03-17")
@@ -150,6 +150,25 @@ def buscar_roteiros(
 
 
 @agente.tool_plain
+def buscar_no_roteiro(
+    termo: str,
+    filme: str | None = None,
+    k: int = 10,
+) -> list[dict]:
+    """Busca LITERAL (substring, ignora maiuscula/minuscula) no texto dos roteiros.
+
+    Complementa buscar_roteiros: use para nome proprio, numero, marca ou termo
+    raro que a busca semantica nao acha (ex.: "Voight-Kampff", "Orca").
+
+    Args:
+        termo: o texto exato a procurar, em ingles, como apareceria no roteiro.
+        filme: titulo do filme para restringir a busca. None busca em todos.
+        k: maximo de trechos a retornar (default 10).
+    """
+    return buscar_termo(termo, filme=filme, k=max(1, min(int(k), K_MAX)))
+
+
+@agente.tool_plain
 def consultar_sql(sql: str) -> list[dict]:
     """Consulta o banco de dados de filmes (somente SELECT, dialeto SQLite).
 
@@ -163,10 +182,29 @@ def consultar_sql(sql: str) -> list[dict]:
         raise ModelRetry(f"Erro de SQL: {e}. Schema: filmes, filme_genero, filme_ator.") from e
 
 
+def _com_dica_de_filme(pergunta: str) -> str:
+    """Anexa a pergunta os titulos indexados citados nela, ja resolvidos.
+
+    O filtro por filme vale ~16 pontos de recall, mas o Chroma casa o metadado
+    por igualdade exata — um titulo com uma letra fora devolve zero. Resolver
+    aqui, deterministicamente, e mais confiavel que pedir a grafia ao LLM
+    (medido: 100% de precisao e recall nos titulos citados em test + val).
+    """
+    filmes = detectar_filmes(pergunta)
+    if not filmes:
+        return pergunta
+    titulos = "\n".join(f"- {t}" for t in filmes)
+    return (
+        f"{pergunta}\n\n"
+        f"[Filmes citados, com o titulo EXATO do indice — use estes valores no "
+        f"parametro `filme` das buscas]\n{titulos}"
+    )
+
+
 def responder(pergunta: str) -> dict:
     """Assinatura fixa do desafio: pergunta -> {"resposta", "trace"}."""
     resultado = agente.run_sync(
-        pergunta,
+        _com_dica_de_filme(pergunta),
         model=MODELO,
         usage_limits=UsageLimits(request_limit=REQUEST_LIMIT),
     )
