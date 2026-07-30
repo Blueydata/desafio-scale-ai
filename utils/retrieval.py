@@ -20,6 +20,10 @@ COLECAO = "roteiros"
 # Os roteiros estao em ingles e as consultas devem ser feitas em ingles (o
 # agente traduz). bge-small-en-v1.5: 384d, ONNX, roda local sem GPU nem API.
 MODELO_EMBEDDING = "BAAI/bge-small-en-v1.5"
+# Os modelos bge-*-en-v1.5 sao treinados com instrucao APENAS do lado da query;
+# os documentos vao crus. Sem esse prefixo a query fica fora da distribuicao de
+# treino e o recall cai (ex.: "Voight-Kampff" sai do rank #8 para o #2 com ele).
+PREFIXO_QUERY = "Represent this sentence for searching relevant passages: "
 
 
 class FastEmbed(EmbeddingFunction):
@@ -94,25 +98,42 @@ def colecao(chroma_dir: Path = CHROMA_DIR):
     return _COLECOES[chave]
 
 
+@lru_cache(maxsize=1)
+def _embedder():
+    from fastembed import TextEmbedding
+
+    return TextEmbedding(model_name=MODELO_EMBEDDING)
+
+
+@lru_cache(maxsize=1024)
+def _embed_query(consulta: str) -> tuple[float, ...]:
+    """Embedding da CONSULTA, com o prefixo de instrucao do bge (ver PREFIXO_QUERY)."""
+    vetor = next(iter(_embedder().embed([PREFIXO_QUERY + consulta])))
+    return tuple(vetor.tolist())
+
+
+def _formatar(texto: str, meta: dict, score: float | None) -> dict:
+    return {
+        "texto": texto,
+        "filme_id": meta.get("filme_id"),
+        "filme": meta.get("filme", ""),
+        "ano": meta.get("ano"),
+        "cena": meta.get("cena"),
+        "personagens": meta.get("personagens", ""),
+        "score": score,
+    }
+
+
 def buscar(consulta: str, k: int = 5, filme: str | None = None,
            chroma_dir: Path = CHROMA_DIR) -> list[dict]:
     """Busca semantica nos roteiros. `filme` restringe a um titulo exato."""
     where = {"filme": filme} if filme else None
-    r = colecao(chroma_dir).query(query_texts=[consulta], n_results=k, where=where)
-    saida = []
-    for texto, meta, dist in zip(r["documents"][0], r["metadatas"][0], r["distances"][0]):
-        saida.append(
-            {
-                "texto": texto,
-                "filme_id": meta.get("filme_id"),
-                "filme": meta["filme"],
-                "ano": meta["ano"],
-                "cena": meta["cena"],
-                "personagens": meta.get("personagens", ""),
-                "score": round(1 - dist, 4),
-            }
-        )
-    return saida
+    emb = list(_embed_query(consulta))
+    r = colecao(chroma_dir).query(query_embeddings=[emb], n_results=max(1, int(k)), where=where)
+    return [
+        _formatar(texto, meta, round(1 - dist, 4))
+        for texto, meta, dist in zip(r["documents"][0], r["metadatas"][0], r["distances"][0])
+    ]
 
 
 LARGURAS_TABELA = {
