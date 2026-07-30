@@ -100,7 +100,18 @@ def main() -> None:
         resultados.append({**q, "resposta_dada": resposta, "rationale": rationale, "acertou": ok, "erro": erro, "n_tools": n_tools})
         traces_completos.append({"pergunta": q["pergunta"], "resposta_dada": resposta, "acertou": ok, "rationale": rationale, "trace": trace})
         simbolo = "V" if ok else "X"
-        print(f"[{i:3d}/{len(perguntas)}] {simbolo}  ({q['categoria']}) {q['pergunta'][:70]}")
+        # Benchmark atual nao traz "categoria"; deriva de sql/filmes se ausente.
+        categoria = q.get("categoria")
+        if not categoria:
+            if q.get("sql") and q.get("filmes"):
+                categoria = "misto"
+            elif q.get("sql"):
+                categoria = "sql"
+            elif q.get("filmes"):
+                categoria = "roteiro"
+            else:
+                categoria = "?"
+        print(f"[{i:3d}/{len(perguntas)}] {simbolo}  ({categoria}) {q['pergunta'][:70]}")
 
     total_ok = sum(acertos)
     total = len(acertos)
