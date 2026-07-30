@@ -39,6 +39,11 @@ K_DEFAULT = 40
 K_MAX = 80
 SQL_MAX_LINHAS = 20
 REQUEST_LIMIT = 20
+# Teto de texto de roteiro devolvido por pergunta. Em pergunta de bastidores a
+# busca nunca acha (o fato nao esta no roteiro), o agente escala k e repete —
+# e a janela de contexto estoura, o que zera a resposta. Com o orcamento ele e
+# obrigado a parar e responder com o que tem.
+ORCAMENTO_TEXTO = 280_000
 
 
 class RespostaAgente(BaseModel):
@@ -108,6 +113,35 @@ Regras SQL:
 agente = Agent(instructions=INSTRUCOES, retries=3, output_type=RespostaAgente)
 
 
+_texto_gasto = 0
+_textos_vistos: set[int] = set()
+
+
+def _cobrar_orcamento(trechos: list[dict]) -> list[dict]:
+    """Corta os trechos que passariam de ORCAMENTO_TEXTO na pergunta atual.
+
+    Chunk repetido (a mesma cena voltando em buscas sucessivas) nao e cobrado
+    de novo: buscas sobre o mesmo assunto devolvem muito trecho repetido, e
+    cobrar em dobro esgotava o orcamento antes de o agente ver texto inedito
+    (medido nos traces: uma pergunta gastou 180k chars em 5 buscas quase
+    identicas e teve a busca decisiva cortada).
+    """
+    global _texto_gasto
+    saida = []
+    for t in trechos:
+        if _texto_gasto >= ORCAMENTO_TEXTO:
+            break
+        chave = hash(t.get("texto") or "")
+        if chave not in _textos_vistos:
+            _textos_vistos.add(chave)
+            _texto_gasto += len(t.get("texto") or "")
+        saida.append(t)
+    if not saida and trechos:
+        return [{"aviso": "Orcamento de busca esgotado nesta pergunta. Pare de "
+                          "buscar e responda agora com o que voce ja tem."}]
+    return saida
+
+
 def _validar_sql(sql: str) -> str:
     """Garante SELECT unico e remove ponto-e-virgula final."""
     interna = sql.strip().rstrip(";").strip()
@@ -146,7 +180,7 @@ def buscar_roteiros(
     # sem o modelo perceber; o dedup do orcamento absorve o custo extra.
     k_eff = max(20, min(int(k), K_MAX))
     filme_eff = filme.strip() if filme and filme.strip() else None
-    return buscar(consulta, k=k_eff, filme=filme_eff)
+    return _cobrar_orcamento(buscar(consulta, k=k_eff, filme=filme_eff))
 
 
 @agente.tool_plain
@@ -165,7 +199,7 @@ def buscar_no_roteiro(
         filme: titulo do filme para restringir a busca. None busca em todos.
         k: maximo de trechos a retornar (default 10).
     """
-    return buscar_termo(termo, filme=filme, k=max(1, min(int(k), K_MAX)))
+    return _cobrar_orcamento(buscar_termo(termo, filme=filme, k=max(1, min(int(k), K_MAX))))
 
 
 @agente.tool_plain
@@ -203,6 +237,9 @@ def _com_dica_de_filme(pergunta: str) -> str:
 
 def responder(pergunta: str) -> dict:
     """Assinatura fixa do desafio: pergunta -> {"resposta", "trace"}."""
+    global _texto_gasto
+    _texto_gasto = 0
+    _textos_vistos.clear()
     resultado = agente.run_sync(
         _com_dica_de_filme(pergunta),
         model=MODELO,
