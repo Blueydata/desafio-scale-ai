@@ -5,6 +5,7 @@ O indice ja vem construido em data/chroma/. Para reconstruir:
 """
 
 import argparse
+import os
 import threading
 from functools import lru_cache
 from pathlib import Path
@@ -42,6 +43,29 @@ _LOCK_COLECAO = threading.Lock()
 _COLECOES: dict[str, Any] = {}
 
 
+def _exigir_escrita(chroma_dir: Path) -> None:
+    """Falha cedo e com mensagem util se o indice nao for gravavel.
+
+    O PersistentClient do Chroma abre o SQLite em modo read-write (WAL, lock de
+    escrita, drenagem da embeddings_queue para o HNSW). Sem permissao ele
+    estoura "attempt to write a readonly database" e, pior, deixa o
+    SharedSystemClient em estado quebrado: da chamada seguinte em diante o erro
+    vira "'RustBindingsAPI' object has no attribute 'bindings'", que nao diz
+    nada sobre a causa. Ja custou um benchmark inteiro rodando em 16%.
+    """
+    if not chroma_dir.exists():
+        raise RuntimeError(
+            f"indice nao encontrado em {chroma_dir}. Baixe a pasta data/ do "
+            f"drive do desafio ou rode: uv run python scripts/build_index.py"
+        )
+    if not os.access(chroma_dir, os.W_OK) or not os.access(chroma_dir / "chroma.sqlite3", os.W_OK):
+        raise RuntimeError(
+            f"o indice em {chroma_dir} nao e gravavel (provavelmente foi criado "
+            f"com sudo). O Chroma precisa escrever mesmo so para consultar. "
+            f"Corrija com:\n    sudo chown -R $(id -un):staff {chroma_dir}"
+        )
+
+
 def colecao(chroma_dir: Path = CHROMA_DIR):
     """Retorna a colecao do ChromaDB em `chroma_dir`, criando se necessario.
 
@@ -60,6 +84,7 @@ def colecao(chroma_dir: Path = CHROMA_DIR):
         return col
     with _LOCK_COLECAO:
         if chave not in _COLECOES:  # dupla checagem: outra thread pode ter criado
+            _exigir_escrita(chroma_dir)
             cliente = chromadb.PersistentClient(path=chave)
             _COLECOES[chave] = cliente.get_or_create_collection(
                 name=COLECAO,
