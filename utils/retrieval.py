@@ -6,7 +6,10 @@ O indice ja vem construido em data/chroma/. Para reconstruir:
 
 import argparse
 import os
+import re
+import sqlite3
 import threading
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -112,6 +115,70 @@ def _embed_query(consulta: str) -> tuple[float, ...]:
     return tuple(vetor.tolist())
 
 
+# --- resolucao de titulos -------------------------------------------------
+# O filtro por filme e o maior ganho isolado de recall (+16 pontos na medicao),
+# mas o Chroma casa o metadado por igualdade exata: um titulo com uma letra
+# fora ("Se7en" vs "Seven") devolve ZERO em silencio. Por isso todo titulo que
+# chega pelo agente passa por resolver_filme() antes de virar filtro.
+
+
+def _norm(s: str) -> str:
+    s = unicodedata.normalize("NFKD", str(s)).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", " ", s.lower()).strip()
+
+
+@lru_cache(maxsize=1)
+def _mapa_titulos() -> tuple[tuple[str, str], ...]:
+    """(titulo normalizado, titulo exato) de todo filme com roteiro indexado."""
+    con = sqlite3.connect(f"file:{DATA / 'filmes.sqlite'}?mode=ro", uri=True)
+    try:
+        titulos = [r[0] for r in con.execute("SELECT titulo FROM filmes WHERE tem_roteiro=1")]
+    finally:
+        con.close()
+    return tuple((_norm(t), t) for t in titulos)
+
+
+def resolver_filme(nome: str | None) -> str | None:
+    """Converte um titulo aproximado no titulo EXATO do indice (ou None)."""
+    if not nome or not nome.strip():
+        return None
+    n = _norm(nome)
+    mapa = _mapa_titulos()
+    for chave, titulo in mapa:
+        if chave == n:
+            return titulo
+    if len(n) < 4:
+        return None
+    # "matrix" -> "The Matrix"; "Inception (A Origem)" -> "Inception"
+    cands = [t for chave, t in mapa if chave.startswith(n) or n.startswith(chave)]
+    if not cands:
+        cands = [t for chave, t in mapa if chave in n or n in chave]
+    if not cands:
+        return None
+    return min(cands, key=lambda t: abs(len(_norm(t)) - len(n)))
+
+
+def detectar_filmes(texto: str, limite: int = 3) -> list[str]:
+    """Titulos indexados citados em `texto` (casamento por palavra inteira).
+
+    Serve para dar ao agente o titulo EXATO ja resolvido, em vez de depender
+    de ele acertar a grafia. Titulos normalizados de ate 3 chars ("up", "m")
+    sao ignorados: dariam falso positivo em texto em portugues.
+    """
+    alvo = f" {_norm(texto)} "
+    achados: list[str] = []
+    for chave, titulo in sorted(_mapa_titulos(), key=lambda kv: -len(kv[0])):
+        if len(chave) < 4 or f" {chave} " not in alvo:
+            continue
+        if any(chave in _norm(j) for j in achados):  # ja coberto por titulo maior
+            continue
+        achados.append(titulo)
+    return achados[:limite]
+
+
+# --- busca ----------------------------------------------------------------
+
+
 def _formatar(texto: str, meta: dict, score: float | None) -> dict:
     return {
         "texto": texto,
@@ -126,10 +193,20 @@ def _formatar(texto: str, meta: dict, score: float | None) -> dict:
 
 def buscar(consulta: str, k: int = 5, filme: str | None = None,
            chroma_dir: Path = CHROMA_DIR) -> list[dict]:
-    """Busca semantica nos roteiros. `filme` restringe a um titulo exato."""
-    where = {"filme": filme} if filme else None
+    """Busca semantica nos roteiros. `filme` restringe a um titulo (resolvido)."""
+    col = colecao(chroma_dir)
+    alvo = resolver_filme(filme)
     emb = list(_embed_query(consulta))
-    r = colecao(chroma_dir).query(query_embeddings=[emb], n_results=max(1, int(k)), where=where)
+
+    def consultar(where):
+        return col.query(query_embeddings=[emb], n_results=max(1, int(k)), where=where)
+
+    r = consultar({"filme": alvo} if alvo else None)
+    # Filtro que nao casou nada (titulo fora do indice): melhor buscar em tudo
+    # do que devolver lista vazia e deixar o agente sem fonte.
+    if alvo and not r["documents"][0]:
+        r = consultar(None)
+
     return [
         _formatar(texto, meta, round(1 - dist, 4))
         for texto, meta, dist in zip(r["documents"][0], r["metadatas"][0], r["distances"][0])
