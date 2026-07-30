@@ -213,6 +213,42 @@ def buscar(consulta: str, k: int = 5, filme: str | None = None,
     ]
 
 
+def buscar_termo(termo: str, filme: str | None = None, k: int = 10,
+                 chroma_dir: Path = CHROMA_DIR) -> list[dict]:
+    """Busca LEXICAL (substring, ignora maiuscula/minuscula) nos roteiros.
+
+    Complementa `buscar`: o bge-small e fraco para nome proprio raro. A busca
+    densa por "borrowed identity" nao acha "Jerome Morrow" em Gattaca nem no
+    top-30; por substring o acerto e imediato.
+    """
+    termo = (termo or "").strip()
+    if not termo:
+        return []
+    col = colecao(chroma_dir)
+    alvo = resolver_filme(filme)
+    where = {"filme": alvo} if alvo else None
+    limite = max(1, int(k))
+
+    def procurar(padrao):
+        r = col.get(where=where, where_document={"$regex": padrao},
+                    include=["documents", "metadatas"], limit=limite)
+        return [_formatar(d, m, None) for d, m in zip(r["documents"], r["metadatas"])]
+
+    palavras = termo.split()
+    # Espaco vira \s+ para casar termo quebrado em duas linhas do roteiro.
+    tentativas = ["(?i)" + r"\s+".join(re.escape(p) for p in palavras)]
+    if len(palavras) > 1:  # frase inteira falhou: tenta a palavra mais distintiva
+        tentativas.append("(?i)" + re.escape(max(palavras, key=len)))
+    for padrao in tentativas:
+        try:
+            achados = procurar(padrao)
+        except Exception:  # noqa: BLE001 — regex invalido/backend sem suporte
+            continue
+        if achados:
+            return achados
+    return []
+
+
 LARGURAS_TABELA = {
     "filme": 25,
     "filme_id": 8,
