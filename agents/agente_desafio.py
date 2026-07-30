@@ -30,11 +30,15 @@ MODELO = os.environ.get("MODELO_LLM", "openai:gpt-5.4-mini-2026-03-17")
 
 configurar_logfire()  # no-op sem LOGFIRE_TOKEN
 
-# Limites das tools / do agente
-K_DEFAULT = 8
-K_MAX = 15
+# Limites das tools / do agente.
+# k medido nas 54 perguntas de roteiro que TEM a resposta no script (recall@k,
+# com filtro de filme e prefixo de query): 25->85.2%, 35->88.9%, 40->94.4%,
+# 60->96.3%, 80->100%. O joelho da curva e 40, entao esse e o default; o teto
+# de 80 existe para o agente escalar quando a primeira busca nao resolve.
+K_DEFAULT = 40
+K_MAX = 80
 SQL_MAX_LINHAS = 20
-REQUEST_LIMIT = 12
+REQUEST_LIMIT = 20
 
 
 class RespostaAgente(BaseModel):
@@ -132,11 +136,15 @@ def buscar_roteiros(
 
     Args:
         consulta: o que procurar, em ingles (dialogo, personagem, objeto, fato).
-        k: quantos trechos retornar (1 a 15; default 8).
-        filme: titulo EXATO do filme em ingles para restringir a busca
-            (ex.: "Inception"). Use None para buscar em todos os roteiros.
+        k: quantos trechos retornar (20 a 80; default 40; valores menores sao
+            elevados a 20). Aumente quando a primeira busca nao trouxer o fato.
+        filme: titulo do filme em ingles para restringir a busca (ex.: "Inception").
+            Use SEMPRE que a pergunta citar um filme. None busca em todos.
     """
-    k_eff = max(1, min(int(k), K_MAX))
+    # Piso 20: o modelo pede k=5/10 explicito com frequencia, e os fatos finos
+    # aparecem nos ranks 8-15 (medido nos traces). Abaixo de 20 o recall cai
+    # sem o modelo perceber; o dedup do orcamento absorve o custo extra.
+    k_eff = max(20, min(int(k), K_MAX))
     filme_eff = filme.strip() if filme and filme.strip() else None
     return buscar(consulta, k=k_eff, filme=filme_eff)
 
