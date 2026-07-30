@@ -6,6 +6,7 @@ Modelo via env MODELO_LLM (default: gpt-5.4-mini, key em OPENAI_API_KEY).
 """
 
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -20,7 +21,7 @@ sys.path.insert(0, str(RAIZ))
 load_dotenv(RAIZ / ".env")
 
 from utils.cost import registrar as registrar_custo  # noqa: E402
-from utils.database import executar_sql  # noqa: E402
+from utils.database import SCHEMA, executar_sql  # noqa: E402
 from utils.observabilidade import configurar_logfire, logar_resposta  # noqa: E402
 from utils.retrieval import buscar  # noqa: E402
 from utils.trace import extrair_trace  # noqa: E402
@@ -29,61 +30,138 @@ MODELO = os.environ.get("MODELO_LLM", "openai:gpt-5.4-mini-2026-03-17")
 
 configurar_logfire()  # no-op sem LOGFIRE_TOKEN
 
+# Limites das tools / do agente
+K_DEFAULT = 8
+K_MAX = 15
+SQL_MAX_LINHAS = 20
+REQUEST_LIMIT = 12
+
 
 class RespostaAgente(BaseModel):
-    rationale: str = Field(description="Raciocinio breve: quais tools voce usou e por que, e como chegou na resposta.")
-    resposta: str = Field(description="A resposta final, direta e curta, em portugues. Se a pergunta pede um numero, o numero exato.")
+    rationale: str = Field(
+        description="Raciocinio breve: quais tools voce usou e por que, e como chegou na resposta."
+    )
+    resposta: str = Field(
+        description=(
+            "A resposta final, direta e curta, em portugues. "
+            "Se a pergunta pede um numero, o numero exato."
+        )
+    )
 
 
-INSTRUCOES = """\
+INSTRUCOES = f"""\
 Voce e um assistente especialista em cinema. Responda perguntas usando as tools
-disponiveis.
+disponiveis. Nao invente fatos: use sempre consultar_sql ou buscar_roteiros.
 
-Regras:
-- Os roteiros e os dados do banco estao em INGLES. Formule buscas e consultas
-  em ingles; responda ao usuario em portugues.
-- Preencha primeiro o rationale (quais tools usou e por que) e so depois a
-  resposta. Se a pergunta pede um numero, de o numero exato retornado pela tool.
+## Quando usar cada tool
 
-Formato do campo resposta (a explicacao fica so no rationale):
+- **consultar_sql**: contagens, rankings, bilheteria, notas IMDb, votos, duracao,
+  ano, diretor, elenco principal, generos, sinopse. Tudo que e metadado de filme.
+- **buscar_roteiros**: detalhes de cenas, dialogos, nomes de personagens no script,
+  objetos, falas, fatos de bastidores que estejam no texto do roteiro.
+- Pergunta com partes mistas (SQL + roteiro): chame as duas tools e junte tudo
+  no campo resposta.
+- Se a primeira busca no roteiro falhar, reformule a consulta em ingles (sinonimios,
+  nomes de personagens, trechos da pergunta) e tente de novo com k maior.
+- Se o SQL falhar ou vier vazio, corrija a query e tente de novo.
+
+## Schema SQL (SQLite, somente SELECT)
+
+{SCHEMA}
+
+Regras SQL:
+- Titulos, diretores e atores estao em INGLES, grafia IMDb
+  (ex.: 'Christopher Nolan', 'The Shawshank Redemption', 'Sci-Fi').
+- Use JOIN: filme_genero e filme_ator ligam em filmes.id = filme_id.
+- bilheteria_usd e votos podem ser NULL — use `IS NOT NULL` em rankings.
+- Para "top N" / "os tres..." use ORDER BY ... DESC LIMIT N e devolva todas as linhas.
+- Para "segundo maior" use ORDER BY ... DESC LIMIT 1 OFFSET 1.
+- COUNT, SUM, AVG: retorne o numero exato da coluna agregada.
+- Prefira titulos exatos do banco; se a busca por LIKE falhar, tente o titulo completo.
+
+## Busca em roteiros
+
+- A consulta deve ser em INGLES (os roteiros estao em ingles).
+- Se souber o titulo do filme, passe `filme` com o titulo EXATO em ingles
+  (ex.: "Inception", "The Dark Knight Rises") para restringir a busca.
+- Use k=8 a 12 para fatos finos ou perguntas com varias partes; k=5 basta
+  para um unico fato obvio.
+- Nos retornos, use o trecho (texto) como fonte; cite nomes/numeros como
+  aparecem no script.
+
+## Formato do campo resposta
+
 - Va direto ao fato pedido, sem repetir a pergunta e sem ressalvas.
 - Numero: so o numero (com unidade se fizer sentido), sem frase.
-- Nome/titulo: o nome exato, sem comentarios extras.
-- Pergunta com varias partes (ex: dois filmes, dois fatos): inclua todas as
-  partes na resposta, uma apos a outra.
+- Nome/titulo: o nome EXATO retornado pela tool (preferir ingles do banco/roteiro).
+- Pergunta com varias partes (dois filmes, dois fatos, top 3): inclua TODAS as
+  partes na resposta, na ordem pedida, separadas por virgula ou espaco.
+- Preencha primeiro o rationale e so depois a resposta.
+- Responda ao usuario em portugues quando a pergunta for em portugues, mas
+  mantenha nomes proprios e titulos na forma em que a tool devolveu.
 """
 
 agente = Agent(instructions=INSTRUCOES, retries=3, output_type=RespostaAgente)
 
 
+def _validar_sql(sql: str) -> str:
+    """Garante SELECT unico e remove ponto-e-virgula final."""
+    interna = sql.strip().rstrip(";").strip()
+    if not interna:
+        raise ModelRetry("SQL vazio. Envie um SELECT.")
+    # Bloqueia multi-statement e comandos de escrita
+    proibido = re.search(
+        r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|ATTACH|PRAGMA|CREATE|REPLACE|TRUNCATE)\b",
+        interna,
+        re.IGNORECASE,
+    )
+    if proibido:
+        raise ModelRetry("Apenas SELECT e permitido.")
+    if not re.match(r"^\s*(WITH|SELECT)\b", interna, re.IGNORECASE):
+        raise ModelRetry("A consulta deve comecar com SELECT (ou WITH ... SELECT).")
+    return interna
+
+
 @agente.tool_plain
-def buscar_roteiros(consulta: str, k: int = 1) -> list[dict]:
-    """Busca trechos dos roteiros dos filmes.
+def buscar_roteiros(
+    consulta: str,
+    k: int = K_DEFAULT,
+    filme: str | None = None,
+) -> list[dict]:
+    """Busca trechos semanticos dos roteiros dos filmes (em ingles).
 
     Args:
-        consulta: o que procurar, em ingles.
-        k: quantos trechos retornar.
+        consulta: o que procurar, em ingles (dialogo, personagem, objeto, fato).
+        k: quantos trechos retornar (1 a 15; default 8).
+        filme: titulo EXATO do filme em ingles para restringir a busca
+            (ex.: "Inception"). Use None para buscar em todos os roteiros.
     """
-    return buscar(consulta, k=1)
+    k_eff = max(1, min(int(k), K_MAX))
+    filme_eff = filme.strip() if filme and filme.strip() else None
+    return buscar(consulta, k=k_eff, filme=filme_eff)
 
 
 @agente.tool_plain
 def consultar_sql(sql: str) -> list[dict]:
-    """Consulta o banco de dados de filmes.
+    """Consulta o banco de dados de filmes (somente SELECT, dialeto SQLite).
 
     Args:
-        sql: a consulta SELECT (dialeto SQLite).
+        sql: a consulta SELECT. Pode retornar varias linhas (rankings, top N).
     """
-    interna = sql.strip().rstrip(";")
+    interna = _validar_sql(sql)
     try:
-        return executar_sql(interna)[:1]
+        return executar_sql(interna)[:SQL_MAX_LINHAS]
     except sqlite3.Error as e:
-        raise ModelRetry(f"Erro de SQL: {e}") from e
+        raise ModelRetry(f"Erro de SQL: {e}. Schema: filmes, filme_genero, filme_ator.") from e
 
 
 def responder(pergunta: str) -> dict:
     """Assinatura fixa do desafio: pergunta -> {"resposta", "trace"}."""
-    resultado = agente.run_sync(pergunta, model=MODELO, usage_limits=UsageLimits(request_limit=3))
+    resultado = agente.run_sync(
+        pergunta,
+        model=MODELO,
+        usage_limits=UsageLimits(request_limit=REQUEST_LIMIT),
+    )
     uso = resultado.usage
     registrar_custo(uso.input_tokens, uso.output_tokens, rotulo="desafio")
     logar_resposta(resultado.output.resposta, resultado.output.rationale)
