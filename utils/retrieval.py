@@ -5,8 +5,10 @@ O indice ja vem construido em data/chroma/. Para reconstruir:
 """
 
 import argparse
+import threading
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import chromadb
 from chromadb.utils.embedding_functions import EmbeddingFunction
@@ -36,15 +38,35 @@ class FastEmbed(EmbeddingFunction):
         return "fastembed"
 
 
-@lru_cache(maxsize=None)
+_LOCK_COLECAO = threading.Lock()
+_COLECOES: dict[str, Any] = {}
+
+
 def colecao(chroma_dir: Path = CHROMA_DIR):
-    """Retorna a colecao do ChromaDB em `chroma_dir`, criando se necessario."""
-    cliente = chromadb.PersistentClient(path=str(chroma_dir))
-    return cliente.get_or_create_collection(
-        name=COLECAO,
-        embedding_function=FastEmbed(),
-        metadata={"hnsw:space": "cosine"},
-    )
+    """Retorna a colecao do ChromaDB em `chroma_dir`, criando se necessario.
+
+    O cache e protegido por lock (e nao por lru_cache) de proposito: o
+    pydantic-ai executa cada tool sincrona numa worker thread, entao duas
+    buscas do mesmo turno chegam aqui em paralelo. O `SharedSystemClient` do
+    Chroma guarda estado em dict de classe sem sincronizacao — duas criacoes
+    simultaneas do PersistentClient corrompem esse dict e derrubam o cliente
+    (KeyError no path, depois "RustBindingsAPI has no attribute bindings" em
+    toda chamada seguinte). O lru_cache nao protege: ele memoiza o resultado,
+    mas nao impede duas execucoes concorrentes do corpo da funcao.
+    """
+    chave = str(chroma_dir)
+    col = _COLECOES.get(chave)
+    if col is not None:
+        return col
+    with _LOCK_COLECAO:
+        if chave not in _COLECOES:  # dupla checagem: outra thread pode ter criado
+            cliente = chromadb.PersistentClient(path=chave)
+            _COLECOES[chave] = cliente.get_or_create_collection(
+                name=COLECAO,
+                embedding_function=FastEmbed(),
+                metadata={"hnsw:space": "cosine"},
+            )
+    return _COLECOES[chave]
 
 
 def buscar(consulta: str, k: int = 5, filme: str | None = None,
