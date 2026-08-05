@@ -1,54 +1,54 @@
-# Resolution write-up
+# Documentação da resolução
 
-Technical record of how the cinema QA agent was diagnosed and improved, and of
-what was measured at every step, including the changes that were tried and
-rejected.
+Registro técnico de como o agente de perguntas sobre cinema foi diagnosticado e
+melhorado, e do que foi medido em cada passo, incluindo as mudanças que foram
+testadas e descartadas.
 
-## Result
+## Resultado
 
-| Block | Questions | Before | After |
+| Bloco | Perguntas | Antes | Depois |
 |---|---|---|---|
-| Catalogue (SQL) | 14 | 14/14 | **14/14** (100%) |
-| Screenplay content | 52 | 0/52 | **52/52** (100%) |
-| Behind-the-scenes | 18 | 0/18 | **8/18** (44%) |
-| **Total** | **84** | **14/84 (16.7%)** | **74/84 (88.1%)** |
+| Catálogo (SQL) | 14 | 14/14 | **14/14** (100%) |
+| Conteúdo de roteiro | 52 | 0/52 | **52/52** (100%) |
+| Bastidores | 18 | 0/18 | **8/18** (44%) |
+| **Total** | **84** | **14/84 (16,7%)** | **74/84 (88,1%)** |
 
-The "before" column is the first full run recorded in this work, on a machine
-whose vector index had been built with `sudo` and was therefore unreadable by
-the agent. That is an environment fault, not a property of the template, and it
-is documented in [01-diagnosis.md](01-diagnosis.md) so the number is not read as
-a like-for-like baseline. The template's own defaults were separately crippled
-(a hardcoded `k=1`, SQL truncated to one row, a three-request budget), which is
-what the early commits address.
+A coluna "antes" é a primeira execução completa registrada neste trabalho, numa
+máquina cujo índice vetorial havia sido construído com `sudo` e por isso estava
+ilegível para o agente. Isso é falha de ambiente, não característica do
+template, e está documentado em [01-diagnostico.md](01-diagnostico.md) para que
+o número não seja lido como uma linha de base comparável. Os defaults do próprio
+template eram limitados de forma independente (um `k=1` fixo, SQL truncado em uma
+linha, orçamento de três requisições), e é isso que os primeiros commits atacam.
 
-Run-to-run variance on this benchmark is ±2 to 3 questions. Single runs are not
-treated as evidence anywhere in this write-up; every adopted change is backed by
-either a deterministic local measurement or a repeated sample.
+A variância entre execuções neste benchmark é de ±2 a 3 perguntas. Nenhuma
+execução isolada é tratada como evidência aqui; toda mudança adotada tem por trás
+ou uma medição local determinística ou uma amostragem repetida.
 
-## Contents
+## Conteúdo
 
-| Document | Covers |
+| Documento | Cobre |
 |---|---|
-| [01-diagnosis.md](01-diagnosis.md) | How each defect was found, with the evidence |
-| [02-retrieval.md](02-retrieval.md) | Every change to the retrieval pipeline and its measured effect |
-| [03-routing.md](03-routing.md) | Why some questions bypass retrieval entirely |
-| [04-prompt.md](04-prompt.md) | Each prompt rule and the failure that produced it |
-| [05-experiments.md](05-experiments.md) | All measurements, including the four rejected changes |
-| [06-submission-audit.md](06-submission-audit.md) | Verifying the submission against the sources |
-| [07-ceiling.md](07-ceiling.md) | Why this benchmark tops out near 92% |
+| [01-diagnostico.md](01-diagnostico.md) | Como cada defeito foi encontrado, com a evidência |
+| [02-recuperacao.md](02-recuperacao.md) | Cada mudança no pipeline de busca e seu efeito medido |
+| [03-roteamento.md](03-roteamento.md) | Por que algumas perguntas não passam pela busca |
+| [04-prompt.md](04-prompt.md) | Cada regra do prompt e a falha que a originou |
+| [05-experimentos.md](05-experimentos.md) | Todas as medições, incluindo as quatro mudanças rejeitadas |
+| [06-auditoria-submissao.md](06-auditoria-submissao.md) | Verificação da submissão contra as fontes |
+| [07-teto.md](07-teto.md) | Por que este benchmark para perto de 92% |
 
-## Constraints respected
+## Regras do desafio respeitadas
 
-- The LLM (`gpt-5.4-mini-2026-03-17`) is unchanged. The BGE query prefix is a
-  text instruction the model was trained with, not a different model.
-- The embedding model (`BAAI/bge-small-en-v1.5`) is unchanged. Documents are
-  still embedded exactly as the prebuilt index has them.
-- `responder(pergunta) -> {"resposta": str, "trace": list}` is unchanged.
+- O LLM (`gpt-5.4-mini-2026-03-17`) não foi trocado. O prefixo de query do BGE é
+  uma instrução de texto com a qual o modelo foi treinado, não outro modelo.
+- O modelo de embedding (`BAAI/bge-small-en-v1.5`) não foi trocado. Os documentos
+  continuam embeddados exatamente como estão no índice pré-construído.
+- `responder(pergunta) -> {"resposta": str, "trace": list}` está intacto.
 
-## Reproducing the measurements
+## Reproduzindo as medições
 
-Everything under [05-experiments.md](05-experiments.md) that does not involve
-the LLM is deterministic and runs offline against `data/`. Recall curves, index
-coverage, chunking comparisons and the source sweeps cost nothing to re-run and
-are the basis for the parameter choices; they should be preferred over full
-benchmark runs when validating a change.
+Tudo em [05-experimentos.md](05-experimentos.md) que não envolve o LLM é
+determinístico e roda offline contra `data/`. Curvas de recall, cobertura do
+índice, comparações de chunking e as varreduras de fonte não custam nada para
+refazer e são a base das escolhas de parâmetro; devem ser preferidas a execuções
+completas do benchmark quando se quer validar uma mudança.

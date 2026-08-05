@@ -1,114 +1,113 @@
 # 04 — Prompt
 
-Every rule in `INSTRUCOES` traces to an observed failure. None was added
-speculatively, and rules that measured worse were removed (see
-[05-experiments.md](05-experiments.md)).
+Cada regra em `INSTRUCOES` remete a uma falha observada. Nenhuma foi adicionada
+por especulação, e as que mediram pior foram removidas (ver
+[05-experimentos.md](05-experimentos.md)).
 
-## Search strategy
+## Estratégia de busca
 
-**Always pass the film filter; prefer the supplied title.** The filter is worth
-about 16 points of recall and ChromaDB matches metadata exactly, so a near-miss
-spelling returns nothing silently. The question arrives with the resolved titles
-appended, so the model copies rather than reconstructs.
+**Sempre passe o filtro de filme; prefira o título fornecido.** O filtro vale
+cerca de 16 pontos de recall e o ChromaDB casa metadado exatamente, então uma
+grafia quase certa devolve nada em silêncio. A pergunta chega com os títulos já
+resolvidos anexados, então o modelo copia em vez de reconstruir.
 
-**Describe the scene in English, not the question.** The screenplays are in
-English and the embedding model is English-only. `"Quint's fishing boat name"`
-retrieves better than a translated restatement of the question.
+**Descreva a cena em inglês, não a pergunta.** Os roteiros estão em inglês e o
+modelo de embedding é só de inglês. `"Quint's fishing boat name"` recupera melhor
+que uma tradução da pergunta.
 
-**Fire the literal search on rare concrete terms in the first round.** Derived
-from the peanut/solar-plexus question, where the decisive chunk ranks 84th-90th
-of 111 under dense search: no viable k reaches it, and only a literal lookup
-does. Running both searches in parallel costs one extra call.
+**Dispare a busca literal em termos concretos e raros já na primeira rodada.**
+Derivado da pergunta do amendoim/plexo solar, em que o trecho decisivo fica no
+rank 84-90 de 111 na busca densa: nenhum k viável o alcança, só uma busca literal.
+Rodar as duas em paralelo custa uma chamada a mais.
 
-**"Which of these two screenplays" — positive evidence wins.** The earlier
-instruction said to pick the more likely film when search was inconclusive, and
-the agent used that licence to choose the film where it had found *nothing* over
-the one where it had found part of the scene. The rule is now explicit: never
-choose the film where nothing was found if something was found in the other; if
-both are empty, count literal occurrences of the key terms and take the larger.
+**"Em qual dos dois roteiros" — evidência positiva vence.** A instrução anterior
+mandava escolher o filme mais provável quando a busca fosse inconclusiva, e o
+agente usou essa licença para escolher o filme onde não tinha achado *nada*, em
+vez daquele onde tinha achado parte da cena. A regra agora é explícita: nunca
+escolha o filme onde nada foi achado se algo foi achado no outro; se os dois
+estiverem vazios, conte ocorrências literais dos termos-chave e fique com o maior.
 
-**Never answer "neither" or "both".** A refusal scores identically to a wrong
-answer, so a forced choice is free expected value. This changed an observed
-"Nenhum dos dois" into a real (if wrong) pick, and later into a correct one once
-the evidence rule landed.
+**Nunca responda "nenhum" ou "ambos".** Uma recusa pontua igual a uma resposta
+errada, então a escolha forçada é valor esperado de graça. Isso transformou um
+"Nenhum dos dois" observado numa escolha real (ainda que errada), e depois numa
+correta, quando a regra de evidência entrou.
 
-## Extraction
+## Extração
 
-Each of these encodes a specific observed error.
+Cada uma destas codifica um erro específico observado.
 
-**In a negotiation, the answer is the agreed figure, not the opening offer.**
-The Gladiator scene contains 8,000 / 6,000 / 1,000 / 9,000 / 500 / 7,000. The
-agent had the closing line in context (rank 2 of 20) and still answered 6,000,
-the first counter-offer. The screenplay's resolution is *"I'll take the lions,
-the panther, the Numidian and this one for 7,000"*.
+**Em negociação, a resposta é o valor acordado, não a oferta inicial.** A cena de
+Gladiator contém 8.000 / 6.000 / 1.000 / 9.000 / 500 / 7.000. O agente tinha a
+fala de fechamento no contexto (rank 2 de 20) e ainda assim respondeu 6.000, a
+primeira contraoferta. A resolução no roteiro é *"I'll take the lions, the
+panther, the Numidian and this one for 7,000"*.
 
-**Check the qualifier: total versus share.** The Fargo deal is "eighty thousand
-bucks" of ransom of which the kidnappers keep "half the ransom, forty thousand".
-Both numbers are in the same chunk; which one is correct depends entirely on how
-the question is phrased.
+**Confira o qualificador: total ou parte.** O acerto em Fargo é de "eighty
+thousand bucks" de resgate, dos quais os sequestradores ficam com "half the
+ransom, forty thousand". Os dois números estão no mesmo chunk; qual é o correto
+depende inteiramente de como a pergunta foi formulada.
 
-**Check who is speaking.** In Gran Torino, Walt's daughter-in-law says he worked
-at a Ford plant for *twenty-eight* years and Walt says *thirty*. The literal
-search returns her line first. The question asks what Walt says.
+**Confira quem está falando.** Em Gran Torino, a nora de Walt diz que ele
+trabalhou numa fábrica da Ford por *vinte e oito* anos e Walt diz *trinta*. A
+busca literal devolve a fala dela primeiro. A pergunta pede o que Walt diz.
 
-**Check which entity a designation refers to.** In The Terminator, the same
-interrogation scene names both the cyborg (*"Cyber Dynamics Model 101"*) and the
-defence system (*"a modified Series 4800"*). An early fix traded one wrong
-answer for the other before this rule was added.
+**Confira a que entidade a designação se refere.** Em The Terminator, a mesma
+cena de interrogatório nomeia tanto o ciborgue (*"Cyber Dynamics Model 101"*)
+quanto o sistema de defesa (*"a modified Series 4800"*). Uma correção inicial
+trocou uma resposta errada pela outra antes de essa regra existir.
 
-**Sum all components of a total.** The Pelham hijackers hold *"sixteen
-passengers and the Conductor"*, which is seventeen hostages, and the screenplay
-later says so outright. Stopping at the first number gives sixteen.
+**Some todos os componentes de um total.** Os sequestradores de Pelham têm
+*"sixteen passengers and the Conductor"*, o que dá dezessete reféns, e o roteiro
+depois diz isso com todas as letras. Parar no primeiro número dá dezesseis.
 
-**The screenplay outranks the model's memory.** Everyone "knows" the Terminator
-is a T-800; the string does not occur in the script. Mr. Blonde's real name is
-Vic Vega, not Freddy Newendyke, who is Mr. Orange. Both were wrong in the
-submission until audited. When a question says "in the screenplay of X", the
-text is the authority.
+**O roteiro vale mais que a memória do modelo.** Todo mundo "sabe" que o
+Exterminador é um T-800; a string não ocorre no script. O nome verdadeiro do Mr.
+Blonde é Vic Vega, não Freddy Newendyke, que é o Mr. Orange. Os dois estavam
+errados na submissão até a auditoria. Quando a pergunta diz "no roteiro de X", o
+texto é a autoridade.
 
-**Cite the supporting line and its speaker in the rationale.** Forces the model
-to locate evidence rather than pattern-match.
+**Cite no rationale a fala que sustenta a resposta e quem a diz.** Força o modelo
+a localizar a evidência em vez de casar padrão.
 
-## Answer format
+## Formato da resposta
 
-The evaluator normalises (strips accents, case and punctuation, collapses
-thousands separators) and then checks whether any gold alias is a substring of
-the answer. These rules make a *correct* answer more likely to match. They do
-not list alternative answers, which would be gaming the matcher rather than
-answering.
+O avaliador normaliza (tira acento, caixa e pontuação, junta separador de milhar)
+e depois verifica se algum alias do gabarito é substring da resposta. Estas
+regras aumentam a chance de uma resposta *correta* casar. Elas não listam
+respostas alternativas, o que seria burlar o corretor em vez de responder.
 
-**Digits, with the spelled form as backup.** Several gold sets accept only the
-digit form, so "oito" alone fails where "8 (oito)" passes. Short numbers must
-stand alone: the matcher rejects `72` inside `1972`.
+**Dígitos, com a forma por extenso como reforço.** Vários gabaritos aceitam só a
+forma em dígito, então "oito" sozinho falha onde "8 (oito)" passa. Números curtos
+precisam ficar isolados: o corretor rejeita `72` dentro de `1972`.
 
-**Money as "3,2 milhões (3.2 million)", never expanded, never rounded.** Gold
-aliases are written the way people speak; `3.200.000` normalises to `3200000`
-and matches nothing. One question was lost by answering "cerca de US$ 3 milhões"
-against a gold of 3,2 million.
+**Dinheiro como "3,2 milhões (3.2 million)", nunca expandido, nunca arredondado.**
+Os aliases do gabarito são escritos como se fala; `3.200.000` normaliza para
+`3200000` e não casa com nada. Uma pergunta foi perdida por responder "cerca de
+US$ 3 milhões" contra um gabarito de 3,2 milhões.
 
-**Measurements with both units.** One gold set accepts `40 pés`, `40 feet` and
-`12 metros` — the same quantity in three forms — but has no digit-only alias, so
-"40" alone fails.
+**Medidas com as duas unidades.** Um gabarito aceita `40 pés`, `40 feet` e
+`12 metros` — a mesma grandeza em três formas — mas não tem alias só de dígito,
+então "40" sozinho falha.
 
-**Full personal names.** "Harvey Keitel" contains "Keitel", so the complete name
-matches both the full and surname aliases; the reverse is not true.
+**Nome de pessoa completo.** "Harvey Keitel" contém "Keitel", então o nome
+completo casa tanto o alias completo quanto o de sobrenome; o contrário não vale.
 
-**Terms taken from a screenplay quoted in English with a translation beside
-them.** Translating from memory drifts to a neighbouring word: the Braveheart
-crossbow demonstration targets a *melon*, and the agent answered "melancia"
-(watermelon), losing a question whose fact it had retrieved correctly.
+**Termo tirado do roteiro citado em inglês, com a tradução ao lado.** Traduzir de
+memória escorrega para uma palavra vizinha: a demonstração da besta em Braveheart
+mira um *melon*, e o agente respondeu "melancia", perdendo uma pergunta cujo fato
+tinha recuperado corretamente.
 
-This last category is mostly insurance. An audit of the 74 correct answers in
-one run found that **33 matched on a single alias**, meaning a slightly different
-but equally correct phrasing would have failed. On the submission set, where
-there is no gold to check against, that fragility is the real risk.
+Essa última categoria é sobretudo seguro. Uma auditoria das 74 respostas corretas
+de uma execução mostrou que **33 casaram por um único alias**, ou seja, uma
+formulação ligeiramente diferente e igualmente correta teria falhado. No conjunto
+de submissão, onde não há gabarito para conferir, essa fragilidade é o risco real.
 
-## Behind-the-scenes policy
+## Política para bastidores
 
-The template's prompt said *"Nao invente fatos: use sempre consultar_sql ou
-buscar_roteiros"*. Since those answers exist in no local source, that line
-guaranteed 0 of 18. The policy is now: attempt at most two searches, then answer
-from the model's own knowledge, directly and without hedging; never deduce a
-count by tallying occurrences in a screenplay; and always give a concrete value
-when a value is asked for, since a qualitative answer ("about half") scores the
-same as no answer.
+O prompt do template dizia *"Nao invente fatos: use sempre consultar_sql ou
+buscar_roteiros"*. Como essas respostas não existem em fonte local nenhuma, essa
+linha garantia 0 de 18. A política agora é: tente no máximo duas buscas, depois
+responda pelo próprio conhecimento, direto e sem ressalvas; nunca deduza uma
+contagem somando ocorrências no roteiro; e sempre dê um valor concreto quando um
+valor for pedido, já que resposta qualitativa ("cerca de metade") pontua igual a
+não responder.
